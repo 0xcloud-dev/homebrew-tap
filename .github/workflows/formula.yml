@@ -1,0 +1,58 @@
+# Keeps the formula at the CLI that 0x.cloud serves and proves that it installs on a clean Mac and Linux.
+name: formula
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['Formula/**', 'scripts/**', '.github/workflows/formula.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: formula
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Take the served CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sh scripts/update.sh
+          git add Formula
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "cloud-0x: $(grep -oE 'v[0-9.]+/' Formula/cloud-0x.rb | tr -d /)"
+            git push
+          fi
+
+  install:
+    needs: update
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Install from the tap and run
+        run: |
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv 2>/dev/null || brew shellenv)"
+          brew install 0xcloud-dev/tap/cloud-0x
+          0x version
+          brew test 0xcloud-dev/tap/cloud-0x
+          # The key is asked from the API: a wrong one must be refused by it, not by the client.
+          if out=$(OX_CLOUD_TOKEN=0x_live_not_a_real_key 0x balance 2>&1); then echo "$out"; echo "a wrong key was taken"; exit 1; fi
+          echo "$out"
